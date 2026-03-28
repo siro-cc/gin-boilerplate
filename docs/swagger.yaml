@@ -1,12 +1,5 @@
 basePath: /v1
 definitions:
-  forms.ArticleResponse:
-    properties:
-      id:
-        type: integer
-      message:
-        type: string
-    type: object
   forms.CreateArticleForm:
     properties:
       content:
@@ -57,6 +50,15 @@ definitions:
     required:
     - refresh_token
     type: object
+  forms.UpdateProfileForm:
+    properties:
+      name:
+        maxLength: 20
+        minLength: 3
+        type: string
+    required:
+    - name
+    type: object
   models.AllArticleResponse:
     properties:
       results:
@@ -64,7 +66,7 @@ definitions:
           $ref: '#/definitions/models.Result'
         type: array
     type: object
-  models.ArticleResponse:
+  models.Article:
     properties:
       content:
         type: string
@@ -79,11 +81,34 @@ definitions:
       user:
         $ref: '#/definitions/models.UserResponse'
     type: object
+  models.ArticleCreatedResponse:
+    properties:
+      id:
+        type: integer
+      message:
+        type: string
+    type: object
   models.AuthResponse:
     properties:
       access_token:
         type: string
       refresh_token:
+        type: string
+    type: object
+  models.ErrorDetail:
+    properties:
+      field:
+        type: string
+      message:
+        type: string
+    type: object
+  models.ErrorResponse:
+    properties:
+      code:
+        type: string
+      message:
+        type: string
+      request_id:
         type: string
     type: object
   models.MessageResponse:
@@ -99,13 +124,25 @@ definitions:
   models.OneArticleResponse:
     properties:
       data:
-        $ref: '#/definitions/models.ArticleResponse'
+        $ref: '#/definitions/models.Article'
+    type: object
+  models.ProfileResponse:
+    properties:
+      profile:
+        $ref: '#/definitions/models.User'
+    type: object
+  models.ProfileUpdateResponse:
+    properties:
+      message:
+        type: string
+      profile:
+        $ref: '#/definitions/models.User'
     type: object
   models.Result:
     properties:
       data:
         items:
-          $ref: '#/definitions/models.ArticleResponse'
+          $ref: '#/definitions/models.Article'
         type: array
       meta:
         $ref: '#/definitions/models.Meta'
@@ -135,6 +172,13 @@ definitions:
       user:
         $ref: '#/definitions/models.User'
     type: object
+  models.UserRegisterResponse:
+    properties:
+      message:
+        type: string
+      user:
+        $ref: '#/definitions/models.User'
+    type: object
   models.UserResponse:
     properties:
       email:
@@ -142,6 +186,19 @@ definitions:
       id:
         type: integer
       name:
+        type: string
+    type: object
+  models.ValidationErrorResponse:
+    properties:
+      code:
+        type: string
+      details:
+        items:
+          $ref: '#/definitions/models.ErrorDetail'
+        type: array
+      message:
+        type: string
+      request_id:
         type: string
     type: object
 externalDocs:
@@ -153,11 +210,11 @@ info:
     email: support@swagger.io
     name: API Support
     url: http://www.swagger.io/support
-  description: A RESTful API boilerplate with Gin Framework, PostgreSQL, Redis and
-    JWT authentication
+  description: A RESTful API boilerplate with Gin Framework, SQL database support,
+    Redis and JWT authentication
   license:
     name: MIT License
-    url: https://github.com/Massad/gin-boilerplate/blob/master/LICENSE
+    url: https://github.com/siro-cc/gin-boilerplate/blob/master/LICENSE
   termsOfService: http://swagger.io/terms/
   title: Golang Gin Boilerplate
   version: "3.0"
@@ -180,11 +237,19 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
-        "406":
-          description: Not Acceptable
+            $ref: '#/definitions/models.ArticleCreatedResponse'
+        "401":
+          description: Unauthorized
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/models.ValidationErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Create Article example
       tags:
       - Article
@@ -193,21 +258,35 @@ paths:
       consumes:
       - application/json
       description: Delete Article example
+      parameters:
+      - description: Article ID
+        in: path
+        name: id
+        required: true
+        type: integer
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/models.OneArticleResponse'
+            $ref: '#/definitions/models.MessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
         "404":
           description: Not Found
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
-        "406":
-          description: Not Acceptable
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Delete Article example
       tags:
       - Article
@@ -215,6 +294,12 @@ paths:
       consumes:
       - application/json
       description: One All Article example
+      parameters:
+      - description: Article ID
+        in: path
+        name: id
+        required: true
+        type: integer
       produces:
       - application/json
       responses:
@@ -222,10 +307,22 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.OneArticleResponse'
-        "406":
-          description: Not Acceptable
+        "400":
+          description: Bad Request
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Get One Article example
       tags:
       - Article
@@ -234,6 +331,11 @@ paths:
       - application/json
       description: Update Article example
       parameters:
+      - description: Article ID
+        in: path
+        name: id
+        required: true
+        type: integer
       - description: Article
         in: body
         name: article
@@ -246,11 +348,27 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/models.ArticleResponse'
-        "406":
-          description: Not Acceptable
+            $ref: '#/definitions/models.MessageResponse'
+        "400":
+          description: Bad Request
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/models.ValidationErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Update Article example
       tags:
       - Article
@@ -266,10 +384,14 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.AllArticleResponse'
-        "406":
-          description: Not Acceptable
+        "401":
+          description: Unauthorized
           schema:
-            $ref: '#/definitions/forms.ArticleResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Get All Articles example
       tags:
       - Article
@@ -297,12 +419,76 @@ paths:
           schema:
             type: file
         "500":
-          description: Error generating PDF
+          description: Internal Server Error
           schema:
-            type: object
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Download Invoice as PDF
       tags:
       - Invoice
+  /profile:
+    get:
+      consumes:
+      - application/json
+      description: Returns the currently authenticated user's profile
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.ProfileResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      summary: Get current user profile
+      tags:
+      - Profile
+    put:
+      consumes:
+      - application/json
+      description: Updates the currently authenticated user's profile
+      parameters:
+      - description: Profile
+        in: body
+        name: profile
+        required: true
+        schema:
+          $ref: '#/definitions/forms.UpdateProfileForm'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.ProfileUpdateResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/models.ValidationErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      summary: Update current user profile
+      tags:
+      - Profile
   /token/refresh:
     post:
       consumes:
@@ -322,10 +508,22 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.AuthResponse'
-        "406":
-          description: Not Acceptable
+        "400":
+          description: Bad Request
           schema:
-            $ref: '#/definitions/models.MessageResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/models.ValidationErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Refresh Token example
       tags:
       - Auth
@@ -348,10 +546,18 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.UserLoginResponse'
-        "406":
-          description: Not Acceptable
+        "400":
+          description: Bad Request
           schema:
-            $ref: '#/definitions/models.MessageResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/models.ValidationErrorResponse'
       summary: Login User example
       tags:
       - User
@@ -367,10 +573,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.MessageResponse'
-        "406":
-          description: Not Acceptable
+        "401":
+          description: Unauthorized
           schema:
-            $ref: '#/definitions/models.MessageResponse'
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Logout User example
       tags:
       - User
@@ -392,11 +598,23 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/models.UserLoginResponse'
-        "406":
-          description: Not Acceptable
+            $ref: '#/definitions/models.UserRegisterResponse'
+        "400":
+          description: Bad Request
           schema:
-            $ref: '#/definitions/models.MessageResponse'
+            $ref: '#/definitions/models.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/models.ValidationErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
       summary: Register User example
       tags:
       - User

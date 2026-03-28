@@ -1,22 +1,36 @@
 package controllers
 
 import (
-	"github.com/Massad/gin-boilerplate/forms"
-	"github.com/Massad/gin-boilerplate/models"
-
 	"net/http"
 
+	"github.com/siro-cc/gin-boilerplate/forms"
+	"github.com/siro-cc/gin-boilerplate/middleware"
+	"github.com/siro-cc/gin-boilerplate/models"
+	"github.com/siro-cc/gin-boilerplate/services"
 	"github.com/gin-gonic/gin"
 )
 
-// UserController ...
-type UserController struct{}
+var (
+	_ models.UserLoginResponse
+	_ models.MessageResponse
+)
 
-var userModel = new(models.UserModel)
+// UserController handles user routes.
+type UserController struct {
+	userService services.UserService
+	authService services.AuthService
+}
 
-// getUserID ...
-func getUserID(c *gin.Context) (userID int64) {
-	return c.MustGet("userID").(int64)
+// NewUserController creates a user controller.
+func NewUserController(userService services.UserService, authService services.AuthService) *UserController {
+	return &UserController{
+		userService: userService,
+		authService: authService,
+	}
+}
+
+func getUserID(c *gin.Context) int64 {
+	return c.MustGet(middleware.UserIDContextKey).(int64)
 }
 
 // Login User godoc
@@ -27,21 +41,22 @@ func getUserID(c *gin.Context) (userID int64) {
 // @Accept json
 // @Produce json
 // @Param article body forms.LoginForm true "User"
-// @Success 	 200  {object}  models.UserLoginResponse
-// @Failure      406  {object}  models.MessageResponse
+// @Success      200  {object}  models.UserLoginResponse
+// @Failure      400  {object}  models.ErrorResponse
+// @Failure      401  {object}  models.ErrorResponse
+// @Failure      422  {object}  models.ValidationErrorResponse
 // @Router /user/login [post]
-func (ctrl UserController) Login(c *gin.Context) {
+func (ctrl *UserController) Login(c *gin.Context) {
 	var loginForm forms.LoginForm
 
 	if validationErr := c.ShouldBindJSON(&loginForm); validationErr != nil {
-		message := forms.Translate(validationErr, forms.LoginMessages)
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": message})
+		writeBindError(c, validationErr, forms.LoginMessages)
 		return
 	}
 
-	user, token, err := userModel.Login(loginForm)
+	user, token, err := ctrl.userService.Login(loginForm)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": "Invalid login details"})
+		writeServiceError(c, err)
 		return
 	}
 
@@ -56,21 +71,23 @@ func (ctrl UserController) Login(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param article body forms.RegisterForm true "User"
-// @Success 	 200  {object}  models.UserLoginResponse
-// @Failure      406  {object}  models.MessageResponse
+// @Success      200  {object}  models.UserRegisterResponse
+// @Failure      400  {object}  models.ErrorResponse
+// @Failure      409  {object}  models.ErrorResponse
+// @Failure      422  {object}  models.ValidationErrorResponse
+// @Failure      500  {object}  models.ErrorResponse
 // @Router /user/register [post]
-func (ctrl UserController) Register(c *gin.Context) {
+func (ctrl *UserController) Register(c *gin.Context) {
 	var registerForm forms.RegisterForm
 
 	if validationErr := c.ShouldBindJSON(&registerForm); validationErr != nil {
-		message := forms.Translate(validationErr, forms.RegisterMessages)
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": message})
+		writeBindError(c, validationErr, forms.RegisterMessages)
 		return
 	}
 
-	user, err := userModel.Register(registerForm)
+	user, err := ctrl.userService.Register(registerForm)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": err.Error()})
+		writeServiceError(c, err)
 		return
 	}
 
@@ -84,19 +101,12 @@ func (ctrl UserController) Register(c *gin.Context) {
 // @Tags User
 // @Accept json
 // @Produce json
-// @Success 	 200  {object}  models.MessageResponse
-// @Failure      406  {object}  models.MessageResponse
+// @Success      200  {object}  models.MessageResponse
+// @Failure      401  {object}  models.ErrorResponse
 // @Router /user/logout [GET]
-func (ctrl UserController) Logout(c *gin.Context) {
-	au, err := authModel.ExtractTokenMetadata(c.Request)
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "User not logged in"})
-		return
-	}
-
-	deleted, delErr := authModel.DeleteAuth(au.AccessUUID)
-	if delErr != nil || deleted == 0 {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Invalid request"})
+func (ctrl *UserController) Logout(c *gin.Context) {
+	if err := ctrl.authService.Logout(c.Request); err != nil {
+		writeServiceError(c, err)
 		return
 	}
 

@@ -1,24 +1,21 @@
-## RUN APPLICATION
+.PHONY: run test test_integration fmt install_swag generate_docs
+
 run:
-	@echo -e "🚀 Running the application..."
-	@go run *.go
+	@go run .
 
-## RUN TESTS
 test:
-	@echo -e "🔍 Running tests..."
-	@go test -v ./tests/*
+	@go test -v ./...
 
-## INSTALL SWAG CLI TOOL & PACKAGES
+test_integration:
+	@go test -v -tags=all ./tests/...
+
+fmt:
+	@gofmt -w .
+
 install_swag:
-	@echo -e "📥 Installing Swag CLI and dependencies..."
-	@which swag >/dev/null 2>&1 || (echo -e "❌ Swag CLI not found! Installing now..." && go install github.com/swaggo/swag/cmd/swag@latest)
-	@echo -e "🔄 Updating project dependencies for Swag..."
+	@which swag >/dev/null 2>&1 || go install github.com/swaggo/swag/cmd/swag@latest
 	@go mod tidy
 	@go mod download
-	@echo -e "✅ Swag installation complete!"
 
-## GENERATE API DOCUMENTATION
 generate_docs: install_swag
-	@echo -e "📜 Generating API documentation using Swag..."
-	@swag init
-	@echo -e "✅ API documentation generated successfully!"
+	@swag init -g main.go

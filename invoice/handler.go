@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/siro-cc/gin-boilerplate/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,7 +40,7 @@ func (ctrl InvoiceController) Preview(c *gin.Context) {
 		})
 	}
 
-	// Requires template "invoice.html" loaded via r.LoadHTMLGlob("./public/html/*") in main.go
+	// Requires template "invoice.html" loaded by the HTTP server bootstrap.
 	c.HTML(http.StatusOK, "invoice.html", gin.H{
 		"invoice": inv,
 		"items":   items,
@@ -54,14 +55,17 @@ func (ctrl InvoiceController) Preview(c *gin.Context) {
 // @Tags Invoice
 // @Produce application/pdf
 // @Success 200 {file} binary "PDF file"
-// @Failure 500 {object} object "Error generating PDF"
+// @Failure 500 {object} models.ErrorResponse
 // @Router /invoice/download [GET]
 func (ctrl InvoiceController) Download(c *gin.Context) {
 	inv := SampleInvoice()
 
 	pdfBytes, err := GeneratePDF(inv)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"message": "Could not generate PDF"})
+		c.AbortWithStatusJSON(http.StatusInternalServerError, models.ErrorResponse{
+			Code:    "INTERNAL_ERROR",
+			Message: "Could not generate PDF",
+		})
 		return
 	}
 

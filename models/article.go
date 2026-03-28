@@ -1,30 +1,32 @@
 package models
 
 import (
+	"database/sql"
 	"errors"
+	"time"
 
-	"github.com/Massad/gin-boilerplate/db"
-	"github.com/Massad/gin-boilerplate/forms"
+	"github.com/jmoiron/sqlx"
 )
 
-// Response represents the top-level structure
+// AllArticleResponse is the API response shape for article collections.
 type AllArticleResponse struct {
 	Results []Result `json:"results"`
 }
 
+// OneArticleResponse is the API response shape for a single article.
 type OneArticleResponse struct {
-	Data ArticleResponse `json:"data"`
+	Data Article `json:"data"`
 }
 
-// Result represents each result item
+// Result groups article data with list metadata.
 type Result struct {
-	Data []ArticleResponse `json:"data"`
-	Meta Meta              `json:"meta"`
+	Data []Article `json:"data"`
+	Meta Meta      `json:"meta"`
 }
 
-// Article represents an individual article
+// ArticleResponse documents article payloads in Swagger.
 type ArticleResponse struct {
-	ID        int          `json:"id"`
+	ID        int64        `json:"id"`
 	Title     string       `json:"title"`
 	Content   string       `json:"content"`
 	UpdatedAt int64        `json:"updated_at"`
@@ -32,84 +34,197 @@ type ArticleResponse struct {
 	User      UserResponse `json:"user"`
 }
 
-// User represents the article's author
+// UserResponse documents an article author payload.
 type UserResponse struct {
-	ID    int    `json:"id"`
+	ID    int64  `json:"id"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
 
-// Meta represents metadata for pagination or total count
+// Meta contains article list metadata.
 type Meta struct {
 	Total int `json:"total"`
 }
 
-// Article ...
+// Article is the repository and API model for an article.
 type Article struct {
-	ID        int64    `db:"id" json:"id"`
-	UserID    int64    `db:"user_id" json:"-"`
-	Title     string   `db:"title" json:"title"`
-	Content   string   `db:"content" json:"content"`
-	UpdatedAt int64    `db:"updated_at" json:"updated_at"`
-	CreatedAt int64    `db:"created_at" json:"created_at"`
-	User      *JSONRaw `db:"user" json:"user"`
+	ID        int64        `db:"id" json:"id"`
+	UserID    int64        `db:"user_id" json:"-"`
+	Title     string       `db:"title" json:"title"`
+	Content   string       `db:"content" json:"content"`
+	UpdatedAt int64        `db:"updated_at" json:"updated_at"`
+	CreatedAt int64        `db:"created_at" json:"created_at"`
+	User      UserResponse `json:"user"`
 }
 
-// ArticleModel ...
-type ArticleModel struct{}
-
-// Create ...
-func (m ArticleModel) Create(userID int64, form forms.CreateArticleForm) (articleID int64, err error) {
-	err = db.GetDB().QueryRow("INSERT INTO public.article(user_id, title, content) VALUES($1, $2, $3) RETURNING id", userID, form.Title, form.Content).Scan(&articleID)
-	return articleID, err
+type articleRow struct {
+	ID          int64     `db:"id"`
+	UserID      int64     `db:"user_id"`
+	Title       string    `db:"title"`
+	Content     string    `db:"content"`
+	UpdatedAt   time.Time `db:"updated_at"`
+	CreatedAt   time.Time `db:"created_at"`
+	AuthorID    int64     `db:"author_id"`
+	AuthorName  string    `db:"author_name"`
+	AuthorEmail string    `db:"author_email"`
 }
 
-// One ...
-func (m ArticleModel) One(userID, id int64) (article Article, err error) {
-	err = db.GetDB().Get(&article, "SELECT a.id, a.title, a.content, a.updated_at, a.created_at, json_build_object('id', u.id, 'name', u.name, 'email', u.email) AS user FROM public.article a LEFT JOIN public.user u ON a.user_id = u.id WHERE a.user_id=$1 AND a.id=$2 LIMIT 1", userID, id)
-	return article, err
+func (r articleRow) toArticle() Article {
+	return Article{
+		ID:        r.ID,
+		UserID:    r.UserID,
+		Title:     r.Title,
+		Content:   r.Content,
+		UpdatedAt: unixTimestamp(r.UpdatedAt),
+		CreatedAt: unixTimestamp(r.CreatedAt),
+		User: UserResponse{
+			ID:    r.AuthorID,
+			Name:  r.AuthorName,
+			Email: r.AuthorEmail,
+		},
+	}
 }
 
-// All ...
-func (m ArticleModel) All(userID int64) (articles []DataList, err error) {
-	err = db.GetDB().Select(&articles, "SELECT COALESCE(array_to_json(array_agg(row_to_json(d))), '[]') AS data, (SELECT row_to_json(n) FROM ( SELECT count(a.id) AS total FROM public.article AS a WHERE a.user_id=$1 LIMIT 1 ) n ) AS meta FROM ( SELECT a.id, a.title, a.content, a.updated_at, a.created_at, json_build_object('id', u.id, 'name', u.name, 'email', u.email) AS user FROM public.article a LEFT JOIN public.user u ON a.user_id = u.id WHERE a.user_id=$1 ORDER BY a.id DESC) d", userID)
-	return articles, err
+// ArticleRepository persists articles in the configured SQL database.
+type ArticleRepository struct {
+	db *sqlx.DB
 }
 
-// Update ...
-func (m ArticleModel) Update(userID int64, id int64, form forms.CreateArticleForm) (err error) {
-	//METHOD 1
-	//Check the article by ID using this way
-	// _, err = m.One(userID, id)
-	// if err != nil {
-	// 	return err
-	// }
+// NewArticleRepository creates an article repository.
+func NewArticleRepository(db *sqlx.DB) *ArticleRepository {
+	return &ArticleRepository{db: db}
+}
 
-	operation, err := db.GetDB().Exec("UPDATE public.article SET title=$3, content=$4 WHERE id=$1 AND user_id=$2", id, userID, form.Title, form.Content)
+// Create inserts a new article.
+func (r *ArticleRepository) Create(userID int64, title, content string) (int64, error) {
+	if r.db == nil {
+		return 0, errors.New("database is not initialized")
+	}
+
+	return insertAndReturnID(
+		r.db,
+		"INSERT INTO article(user_id, title, content) VALUES(?, ?, ?)",
+		userID,
+		title,
+		content,
+	)
+}
+
+// One returns an article by id.
+func (r *ArticleRepository) One(userID, id int64) (Article, error) {
+	if r.db == nil {
+		return Article{}, errors.New("database is not initialized")
+	}
+
+	var row articleRow
+	err := r.db.Get(
+		&row,
+		r.db.Rebind(`SELECT
+			a.id,
+			a.user_id,
+			a.title,
+			a.content,
+			a.updated_at,
+			a.created_at,
+			u.id AS author_id,
+			u.name AS author_name,
+			u.email AS author_email
+		FROM article a
+		JOIN users u ON a.user_id = u.id
+		WHERE a.user_id=? AND a.id=?
+		LIMIT 1`),
+		userID,
+		id,
+	)
+	if err != nil {
+		return Article{}, err
+	}
+
+	return row.toArticle(), nil
+}
+
+// All returns all articles for a user.
+func (r *ArticleRepository) All(userID int64) ([]Result, error) {
+	if r.db == nil {
+		return nil, errors.New("database is not initialized")
+	}
+
+	var rows []articleRow
+	err := r.db.Select(
+		&rows,
+		r.db.Rebind(`SELECT
+			a.id,
+			a.user_id,
+			a.title,
+			a.content,
+			a.updated_at,
+			a.created_at,
+			u.id AS author_id,
+			u.name AS author_name,
+			u.email AS author_email
+		FROM article a
+		JOIN users u ON a.user_id = u.id
+		WHERE a.user_id=?
+		ORDER BY a.id DESC`),
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	articles := make([]Article, 0, len(rows))
+	for _, row := range rows {
+		articles = append(articles, row.toArticle())
+	}
+
+	return []Result{
+		{
+			Data: articles,
+			Meta: Meta{Total: len(articles)},
+		},
+	}, nil
+}
+
+// Update updates an article.
+func (r *ArticleRepository) Update(userID, id int64, title, content string) error {
+	if r.db == nil {
+		return errors.New("database is not initialized")
+	}
+
+	operation, err := r.db.Exec(
+		r.db.Rebind("UPDATE article SET title=?, content=? WHERE id=? AND user_id=?"),
+		title,
+		content,
+		id,
+		userID,
+	)
 	if err != nil {
 		return err
 	}
 
-	success, _ := operation.RowsAffected()
+	success, _ := rowsAffected(operation)
 	if success == 0 {
-		return errors.New("updated 0 records")
+		return sql.ErrNoRows
 	}
 
-	return err
+	return nil
 }
 
-// Delete ...
-func (m ArticleModel) Delete(userID, id int64) (err error) {
+// Delete deletes an article.
+func (r *ArticleRepository) Delete(userID, id int64) error {
+	if r.db == nil {
+		return errors.New("database is not initialized")
+	}
 
-	operation, err := db.GetDB().Exec("DELETE FROM public.article WHERE id=$1 AND user_id=$2", id, userID)
+	operation, err := r.db.Exec(r.db.Rebind("DELETE FROM article WHERE id=? AND user_id=?"), id, userID)
 	if err != nil {
 		return err
 	}
 
-	success, _ := operation.RowsAffected()
+	success, _ := rowsAffected(operation)
 	if success == 0 {
-		return errors.New("no records were deleted")
+		return sql.ErrNoRows
 	}
 
-	return err
+	return nil
 }

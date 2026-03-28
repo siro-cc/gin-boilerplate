@@ -1,12 +1,12 @@
 package models
 
 import (
+	"database/sql"
 	"errors"
+	"strings"
+	"time"
 
-	"github.com/Massad/gin-boilerplate/db"
-	"github.com/Massad/gin-boilerplate/forms"
-
-	"golang.org/x/crypto/bcrypt"
+	"github.com/jmoiron/sqlx"
 )
 
 type UserLoginResponse struct {
@@ -29,81 +29,144 @@ type User struct {
 	CreatedAt int64  `db:"created_at" json:"-"`
 }
 
-// UserModel ...
-type UserModel struct{}
-
-var authModel = new(AuthModel)
-
-// Login ...
-func (m UserModel) Login(form forms.LoginForm) (user User, token Token, err error) {
-
-	err = db.GetDB().Get(&user, "SELECT id, email, password, name, updated_at, created_at FROM public.user WHERE email=LOWER($1) LIMIT 1", form.Email)
-
-	if err != nil {
-		return user, token, err
-	}
-
-	//Compare the password form and database if match
-	bytePassword := []byte(form.Password)
-	byteHashedPassword := []byte(user.Password)
-
-	err = bcrypt.CompareHashAndPassword(byteHashedPassword, bytePassword)
-
-	if err != nil {
-		return user, token, err
-	}
-
-	//Generate the JWT auth token
-	tokenDetails, err := authModel.CreateToken(user.ID)
-	if err != nil {
-		return user, token, err
-	}
-
-	if err = authModel.CreateAuth(user.ID, tokenDetails); err != nil {
-		return user, token, err
-	}
-
-	token.AccessToken = tokenDetails.AccessToken
-	token.RefreshToken = tokenDetails.RefreshToken
-
-	return user, token, nil
+// UserRepository persists users in the configured SQL database.
+type UserRepository struct {
+	db *sqlx.DB
 }
 
-// Register ...
-func (m UserModel) Register(form forms.RegisterForm) (user User, err error) {
-	getDb := db.GetDB()
+const userProjection = `
+	id,
+	email,
+	password,
+	name,
+	updated_at,
+	created_at
+`
 
-	//Check if the user exists in database
-	var checkUser int64
-	err = getDb.Get(&checkUser, "SELECT count(id) FROM public.user WHERE email=LOWER($1) LIMIT 1", form.Email)
-	if err != nil {
-		return user, errors.New("something went wrong, please try again later")
-	}
-
-	if checkUser > 0 {
-		return user, errors.New("email already exists")
-	}
-
-	bytePassword := []byte(form.Password)
-	hashedPassword, err := bcrypt.GenerateFromPassword(bytePassword, bcrypt.DefaultCost)
-	if err != nil {
-		return user, errors.New("something went wrong, please try again later")
-	}
-
-	//Create the user and return back the user ID
-	err = getDb.QueryRow("INSERT INTO public.user(email, password, name) VALUES($1, $2, $3) RETURNING id", form.Email, string(hashedPassword), form.Name).Scan(&user.ID)
-	if err != nil {
-		return user, errors.New("something went wrong, please try again later")
-	}
-
-	user.Name = form.Name
-	user.Email = form.Email
-
-	return user, err
+type userRow struct {
+	ID        int64     `db:"id"`
+	Email     string    `db:"email"`
+	Password  string    `db:"password"`
+	Name      string    `db:"name"`
+	UpdatedAt time.Time `db:"updated_at"`
+	CreatedAt time.Time `db:"created_at"`
 }
 
-// One ...
-func (m UserModel) One(userID int64) (user User, err error) {
-	err = db.GetDB().Get(&user, "SELECT id, email, name FROM public.user WHERE id=$1 LIMIT 1", userID)
-	return user, err
+func (r userRow) toUser() User {
+	return User{
+		ID:        r.ID,
+		Email:     r.Email,
+		Password:  r.Password,
+		Name:      r.Name,
+		UpdatedAt: unixTimestamp(r.UpdatedAt),
+		CreatedAt: unixTimestamp(r.CreatedAt),
+	}
+}
+
+func normalizeStoredEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// NewUserRepository creates a user repository.
+func NewUserRepository(db *sqlx.DB) *UserRepository {
+	return &UserRepository{db: db}
+}
+
+// FindByEmail returns a single user by email.
+func (r *UserRepository) FindByEmail(email string) (User, error) {
+	if r.db == nil {
+		return User{}, errors.New("database is not initialized")
+	}
+
+	email = normalizeStoredEmail(email)
+
+	var row userRow
+	err := r.db.Get(&row, r.db.Rebind("SELECT "+userProjection+" FROM users WHERE email=? LIMIT 1"), email)
+	if err != nil {
+		return User{}, err
+	}
+
+	return row.toUser(), nil
+}
+
+// ExistsByEmail checks whether a user already exists.
+func (r *UserRepository) ExistsByEmail(email string) (bool, error) {
+	if r.db == nil {
+		return false, errors.New("database is not initialized")
+	}
+
+	email = normalizeStoredEmail(email)
+
+	var exists bool
+	if err := r.db.Get(&exists, r.db.Rebind("SELECT EXISTS(SELECT 1 FROM users WHERE email=?)"), email); err != nil {
+		return false, err
+	}
+
+	return exists, nil
+}
+
+// Create inserts a new user.
+func (r *UserRepository) Create(name, email, hashedPassword string) (User, error) {
+	if r.db == nil {
+		return User{}, errors.New("database is not initialized")
+	}
+
+	email = normalizeStoredEmail(email)
+
+	id, err := insertAndReturnID(
+		r.db,
+		`INSERT INTO users(email, password, name)
+		 VALUES(?, ?, ?)`,
+		email,
+		hashedPassword,
+		name,
+	)
+	if err != nil {
+		return User{}, err
+	}
+
+	return r.One(id)
+}
+
+// One returns a user by id.
+func (r *UserRepository) One(userID int64) (User, error) {
+	if r.db == nil {
+		return User{}, errors.New("database is not initialized")
+	}
+
+	var row userRow
+	err := r.db.Get(&row, r.db.Rebind("SELECT "+userProjection+" FROM users WHERE id=? LIMIT 1"), userID)
+	if err != nil {
+		return User{}, err
+	}
+
+	return row.toUser(), nil
+}
+
+// UpdateName updates a user's display name and returns the updated profile.
+func (r *UserRepository) UpdateName(userID int64, name string) (User, error) {
+	if r.db == nil {
+		return User{}, errors.New("database is not initialized")
+	}
+
+	operation, err := r.db.Exec(
+		r.db.Rebind(`UPDATE users
+		 SET name=?
+		 WHERE id=?`),
+		name,
+		userID,
+	)
+	if err != nil {
+		return User{}, err
+	}
+
+	affected, err := rowsAffected(operation)
+	if err != nil {
+		return User{}, err
+	}
+	if affected == 0 {
+		return User{}, sql.ErrNoRows
+	}
+
+	return r.One(userID)
 }

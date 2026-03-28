@@ -1,28 +1,22 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
-	"runtime"
+	"os/signal"
+	"syscall"
 
-	"github.com/Massad/gin-boilerplate/controllers"
-	"github.com/Massad/gin-boilerplate/db"
-	_ "github.com/Massad/gin-boilerplate/docs"
-	"github.com/Massad/gin-boilerplate/forms"
-	"github.com/Massad/gin-boilerplate/invoice"
-	"github.com/Massad/gin-boilerplate/middleware"
-	"github.com/gin-contrib/gzip"
-	"github.com/gin-gonic/gin"
-	"github.com/gin-gonic/gin/binding"
-	"github.com/joho/godotenv"
-	swaggerfiles "github.com/swaggo/files"
-	ginSwagger "github.com/swaggo/gin-swagger"
+	"github.com/siro-cc/gin-boilerplate/config"
+	"github.com/siro-cc/gin-boilerplate/db"
+	"github.com/siro-cc/gin-boilerplate/server"
 )
 
 // @title           Golang Gin Boilerplate
 // @version         3.0
-// @description     A RESTful API boilerplate with Gin Framework, PostgreSQL, Redis and JWT authentication
+// @description     A RESTful API boilerplate with Gin Framework, SQL database support, Redis and JWT authentication
 // @termsOfService  http://swagger.io/terms/
 
 // @contact.name   API Support
@@ -30,7 +24,7 @@ import (
 // @contact.email  support@swagger.io
 
 // @license.name  MIT License
-// @license.url   https://github.com/Massad/gin-boilerplate/blob/master/LICENSE
+// @license.url   https://github.com/siro-cc/gin-boilerplate/blob/master/LICENSE
 
 // @host      localhost:9000
 // @BasePath  /v1
@@ -42,89 +36,74 @@ import (
 // @externalDocs.description  OpenAPI
 // @externalDocs.url          https://swagger.io/resources/open-api/
 func main() {
-	err := godotenv.Load(".env")
+	cfg, err := config.Load()
 	if err != nil {
-		log.Fatal("error: failed to load the env file")
+		log.Fatal(err)
 	}
 
-	if os.Getenv("ENV") == "PRODUCTION" {
-		gin.SetMode(gin.ReleaseMode)
+	if err := db.Init(cfg); err != nil {
+		log.Fatal(err)
 	}
 
-	r := gin.Default()
-	r.SetTrustedProxies(nil)
-
-	binding.Validator = new(forms.DefaultValidator)
-
-	r.Use(middleware.CORS())
-	r.Use(middleware.RequestID())
-	r.Use(gzip.Gzip(gzip.DefaultCompression))
-
-	db.Init()
-	db.InitRedis(1)
-
-	v1 := r.Group("/v1")
-	{
-		/*** START USER ***/
-		user := new(controllers.UserController)
-
-		v1.POST("/user/login", user.Login)
-		v1.POST("/user/register", user.Register)
-		v1.GET("/user/logout", middleware.TokenAuth(), user.Logout)
-
-		/*** START AUTH ***/
-		auth := new(controllers.AuthController)
-
-		v1.POST("/token/refresh", auth.Refresh)
-
-		/*** START Article ***/
-		article := new(controllers.ArticleController)
-
-		v1.POST("/article", middleware.TokenAuth(), article.Create)
-		v1.GET("/articles", middleware.TokenAuth(), article.All)
-		v1.GET("/article/:id", middleware.TokenAuth(), article.One)
-		v1.PUT("/article/:id", middleware.TokenAuth(), article.Update)
-		v1.DELETE("/article/:id", middleware.TokenAuth(), article.Delete)
-
-		/*** START Invoice ***/
-		inv := new(invoice.InvoiceController)
-
-		v1.GET("/invoice", inv.Preview)
-		v1.GET("/invoice/download", inv.Download)
-	}
-
-	r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerfiles.Handler))
-
-	r.LoadHTMLGlob("./public/html/*")
-
-	r.Static("/public", "./public")
-
-	r.GET("/", func(c *gin.Context) {
-		c.HTML(http.StatusOK, "index.html", gin.H{
-			"ginBoilerplateVersion": "v3.0",
-			"goVersion":             runtime.Version(),
-		})
-	})
-
-	r.NoRoute(func(c *gin.Context) {
-		c.HTML(404, "404.html", gin.H{})
-	})
-
-	port := os.Getenv("PORT")
-
-	log.Printf("\n\n PORT: %s \n ENV: %s \n SSL: %s \n Version: %s \n\n", port, os.Getenv("ENV"), os.Getenv("SSL"), os.Getenv("API_VERSION"))
-
-	if os.Getenv("SSL") == "TRUE" {
-		SSLKeys := &struct {
-			CERT string
-			KEY  string
-		}{
-			CERT: "./cert/myCA.cer",
-			KEY:  "./cert/myCA.key",
+	if cfg.DB.AutoMigrate {
+		if err := db.EnsureSchema(); err != nil {
+			_ = db.Close()
+			log.Fatal(err)
 		}
+	}
 
-		r.RunTLS(":"+port, SSLKeys.CERT, SSLKeys.KEY)
-	} else {
-		r.Run(":" + port)
+	if err := db.InitRedis(cfg); err != nil {
+		_ = db.Close()
+		log.Fatal(err)
+	}
+
+	router, err := server.NewRouter(cfg, "./public/html/*", "./public")
+	if err != nil {
+		_ = db.Close()
+		log.Fatal(err)
+	}
+
+	srv := server.NewHTTPServer(cfg, router)
+
+	log.Printf(
+		"port=%s env=%s ssl=%t version=%s cors=%v",
+		cfg.Server.Port,
+		cfg.App.Env,
+		cfg.Server.SSLEnabled,
+		cfg.App.Version,
+		cfg.CORS.AllowedOrigins,
+	)
+
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.ListenAndServe(cfg, srv)
+	}()
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case err := <-serverErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			_ = db.Close()
+			log.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			log.Printf("dependency shutdown failed: %v", err)
+		}
+		return
+	case sig := <-signals:
+		log.Printf("shutdown signal received: %s", sig)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("server shutdown failed: %v", err)
+	}
+
+	if err := db.Close(); err != nil {
+		log.Printf("dependency shutdown failed: %v", err)
 	}
 }

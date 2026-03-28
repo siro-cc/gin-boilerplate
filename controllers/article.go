@@ -1,20 +1,29 @@
 package controllers
 
 import (
+	"net/http"
 	"strconv"
 
-	"github.com/Massad/gin-boilerplate/forms"
-	"github.com/Massad/gin-boilerplate/models"
-
-	"net/http"
-
+	"github.com/siro-cc/gin-boilerplate/forms"
+	"github.com/siro-cc/gin-boilerplate/models"
+	"github.com/siro-cc/gin-boilerplate/services"
 	"github.com/gin-gonic/gin"
 )
 
-// ArticleController ...
-type ArticleController struct{}
+var (
+	_ models.AllArticleResponse
+	_ models.OneArticleResponse
+)
 
-var articleModel = new(models.ArticleModel)
+// ArticleController handles article routes.
+type ArticleController struct {
+	articleService services.ArticleService
+}
+
+// NewArticleController creates an article controller.
+func NewArticleController(articleService services.ArticleService) *ArticleController {
+	return &ArticleController{articleService: articleService}
+}
 
 // Create Article godoc
 // @Summary Create Article example
@@ -24,23 +33,23 @@ var articleModel = new(models.ArticleModel)
 // @Accept json
 // @Produce json
 // @Param article body forms.CreateArticleForm true "Article"
-// @Success 	 200  {object}  forms.ArticleResponse
-// @Failure      406  {object}  forms.ArticleResponse
+// @Success      200  {object}  models.ArticleCreatedResponse
+// @Failure      401  {object}  models.ErrorResponse
+// @Failure      422  {object}  models.ValidationErrorResponse
+// @Failure      500  {object}  models.ErrorResponse
 // @Router /article [post]
-func (ctrl ArticleController) Create(c *gin.Context) {
+func (ctrl *ArticleController) Create(c *gin.Context) {
 	userID := getUserID(c)
 
 	var form forms.CreateArticleForm
-
 	if validationErr := c.ShouldBindJSON(&form); validationErr != nil {
-		message := forms.Translate(validationErr, forms.ArticleMessages)
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": message})
+		writeBindError(c, validationErr, forms.ArticleMessages)
 		return
 	}
 
-	id, err := articleModel.Create(userID, form)
+	id, err := ctrl.articleService.Create(userID, form)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": "Article could not be created"})
+		writeServiceError(c, err)
 		return
 	}
 
@@ -54,15 +63,16 @@ func (ctrl ArticleController) Create(c *gin.Context) {
 // @Tags Article
 // @Accept json
 // @Produce json
-// @Success 	 200  {object}  models.AllArticleResponse
-// @Failure      406  {object}  forms.ArticleResponse
+// @Success      200  {object}  models.AllArticleResponse
+// @Failure      401  {object}  models.ErrorResponse
+// @Failure      500  {object}  models.ErrorResponse
 // @Router /articles [GET]
-func (ctrl ArticleController) All(c *gin.Context) {
+func (ctrl *ArticleController) All(c *gin.Context) {
 	userID := getUserID(c)
 
-	results, err := articleModel.All(userID)
+	results, err := ctrl.articleService.All(userID)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"Message": "Could not get articles"})
+		writeServiceError(c, err)
 		return
 	}
 
@@ -76,23 +86,25 @@ func (ctrl ArticleController) All(c *gin.Context) {
 // @Tags Article
 // @Accept json
 // @Produce json
-// @Success 	 200  {object}  models.OneArticleResponse
-// @Failure      406  {object}  forms.ArticleResponse
+// @Param        id   path      int  true  "Article ID"
+// @Success      200  {object}  models.OneArticleResponse
+// @Failure      400  {object}  models.ErrorResponse
+// @Failure      401  {object}  models.ErrorResponse
+// @Failure      404  {object}  models.ErrorResponse
+// @Failure      500  {object}  models.ErrorResponse
 // @Router /article/{id} [GET]
-func (ctrl ArticleController) One(c *gin.Context) {
+func (ctrl *ArticleController) One(c *gin.Context) {
 	userID := getUserID(c)
 
-	id := c.Param("id")
-
-	getID, err := strconv.ParseInt(id, 10, 64)
+	getID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if getID == 0 || err != nil {
-		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"Message": "Invalid parameter"})
+		writePathParamError(c, "id")
 		return
 	}
 
-	data, err := articleModel.One(userID, getID)
+	data, err := ctrl.articleService.One(userID, getID)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"Message": "Article not found"})
+		writeServiceError(c, err)
 		return
 	}
 
@@ -106,32 +118,32 @@ func (ctrl ArticleController) One(c *gin.Context) {
 // @Tags Article
 // @Accept json
 // @Produce json
+// @Param        id       path      int                      true  "Article ID"
 // @Param article body forms.CreateArticleForm true "Article"
-// @Success 	 200  {object}  models.ArticleResponse
-// @Failure      406  {object}  forms.ArticleResponse
+// @Success      200  {object}  models.MessageResponse
+// @Failure      400  {object}  models.ErrorResponse
+// @Failure      401  {object}  models.ErrorResponse
+// @Failure      404  {object}  models.ErrorResponse
+// @Failure      422  {object}  models.ValidationErrorResponse
+// @Failure      500  {object}  models.ErrorResponse
 // @Router /article/{id} [PUT]
-func (ctrl ArticleController) Update(c *gin.Context) {
+func (ctrl *ArticleController) Update(c *gin.Context) {
 	userID := getUserID(c)
 
-	id := c.Param("id")
-
-	getID, err := strconv.ParseInt(id, 10, 64)
+	getID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if getID == 0 || err != nil {
-		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"Message": "Invalid parameter"})
+		writePathParamError(c, "id")
 		return
 	}
 
 	var form forms.CreateArticleForm
-
 	if validationErr := c.ShouldBindJSON(&form); validationErr != nil {
-		message := forms.Translate(validationErr, forms.ArticleMessages)
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"message": message})
+		writeBindError(c, validationErr, forms.ArticleMessages)
 		return
 	}
 
-	err = articleModel.Update(userID, getID, form)
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"Message": "Article could not be updated"})
+	if err := ctrl.articleService.Update(userID, getID, form); err != nil {
+		writeServiceError(c, err)
 		return
 	}
 
@@ -145,24 +157,24 @@ func (ctrl ArticleController) Update(c *gin.Context) {
 // @Tags Article
 // @Accept json
 // @Produce json
-// @Success 	 200  {object}  models.OneArticleResponse
-// @Success 	 404  {object}  forms.ArticleResponse
-// @Failure      406  {object}  forms.ArticleResponse
+// @Param        id   path      int  true  "Article ID"
+// @Success      200  {object}  models.MessageResponse
+// @Failure      400  {object}  models.ErrorResponse
+// @Failure      401  {object}  models.ErrorResponse
+// @Failure      404  {object}  models.ErrorResponse
+// @Failure      500  {object}  models.ErrorResponse
 // @Router /article/{id} [DELETE]
-func (ctrl ArticleController) Delete(c *gin.Context) {
+func (ctrl *ArticleController) Delete(c *gin.Context) {
 	userID := getUserID(c)
 
-	id := c.Param("id")
-
-	getID, err := strconv.ParseInt(id, 10, 64)
+	getID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if getID == 0 || err != nil {
-		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"Message": "Invalid parameter"})
+		writePathParamError(c, "id")
 		return
 	}
 
-	err = articleModel.Delete(userID, getID)
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusNotAcceptable, gin.H{"Message": "Article could not be deleted"})
+	if err := ctrl.articleService.Delete(userID, getID); err != nil {
+		writeServiceError(c, err)
 		return
 	}
 
